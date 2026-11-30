@@ -19,6 +19,12 @@ and available before implementation. Role names and the concrete product
 table/key must be reconciled with those designs, not guessed in a migration.
 This proposal adds fields and a product-asset relationship beyond the baseline;
 their approval is required. No AI feature is implied by recording a ToS clause.
+Implementation is blocked until reviewers approve this proposal and the
+concrete tenancy roles and helpers, product integration, verifier workflow,
+obligation format, storage controls and concurrency protocol. If existing
+rows need ownership assignment, an approved backfill plan is also required.
+The eventual migration must fail visibly and atomically if its required
+deployed schema or safe backfill is absent.
 
 Proposed schema
 
@@ -82,7 +88,9 @@ Authorization and verification
 Enable and force RLS on every new table in the same migration as explicit,
 deny-by-default policies and grants; revoke all from anon. No anonymous catalog,
 asset, association, attribution or snapshot access is proposed. Authenticated
-users may read the shared catalog; organizations may read only their own
+users may read shared, non-sensitive catalog columns, but not
+license_snapshot_path; enforce this with column grants or a safe view in
+addition to row policies. Organizations may read only their own
 assets, associations and attributions via is_org_member(org_id). Draft writes
 require an approved organizational editor role checked with has_org_role or
 is_org_owner; no policy may query memberships directly. Owners and editors
@@ -109,6 +117,11 @@ the transition in the database even for paths bypassing RLS. A protected
 verifier allowlist and interactive operational review are prerequisites;
 authentication alone cannot prove a person is human. Highly privileged
 database administrators remain trusted and outside this enforcement boundary.
+The approved verifier workflow must define how access is granted and revoked,
+how compromised accounts are handled, and how verification, blocking and
+revocation decisions record the actor, time, decision and evidence reference
+in the approved append-only audit mechanism, which is also a prerequisite.
+No update or delete of audit records is permitted.
 Blocking or reverting to unverified must remain possible through a controlled
 workflow. Changes to reviewed bytes, source, license, obligations, commercial
 permission or other material evidence invalidate clearance; they cannot leave
@@ -145,8 +158,11 @@ editors may access their own draft objects under the storage policy. The
 exact product integration and locking order are
 implementation prerequisites, not an existing API.
 
-Generate attribution_string and rendered_text deterministically from the
-validated source obligations plus asset-specific modification information.
+Generate attribution_string and rendered_text deterministically through
+privileged database logic, not caller-supplied values, from the validated
+source obligations plus asset-specific modification information. Read-only
+means callers cannot directly write these fields; the generator may update
+them as inputs change.
 Placement selects the appropriate generated representation; do not accept
 hand-entered rendered text as authoritative. Recompute transactionally when
 inputs change, or reject changes while published until affected products are
@@ -176,7 +192,8 @@ Using two organizations, their members/editors, a nonmember, anon and a
 designated human verifier, assert returned row identities, not merely errors:
 
   1. Both authenticated organizations can read shared catalog metadata;
-     anon cannot. Each organization sees only its own assets, associations
+     anon cannot, and ordinary catalog readers cannot read snapshot paths or
+     evidence. Each organization sees only its own assets, associations
      and attributions; nonmembers see empty arrays. Include direct ID filters
      and joins, and verify private asset/snapshot storage isolation.
   2. Cross-tenant insert, update, delete and reassignment attempts fail; verify
@@ -187,7 +204,8 @@ designated human verifier, assert returned row identities, not merely errors:
      service jobs cannot insert cleared, update to cleared, spoof reviewer or
      time, mutate generated fields, or overwrite cleared bytes. An authorized
      human verification of eligible evidence succeeds and records the actual
-     actor and time; replacing bytes requires renewed verification.
+     actor and time; replacing bytes requires renewed verification. A revoked
+     verifier cannot clear assets; audit entries remain append-only.
   4. For draft and published products, cover unverified, blocked, noncommercial
      source, noncommercial asset, missing verification, unsupported obligations,
      wrong license/edition and each forbidden marker. Both attach-to-published
