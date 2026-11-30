@@ -1,0 +1,206 @@
+P0.2 rights-ledger migration proposal
+Status: PROPOSED — awaiting explicit approval; not a migration
+
+Scope and prerequisites
+
+This proposes a rights ledger for the approved grades 6–8 CCSS math wedge:
+downloadable packs and online lessons. P0.1's wedge decision is approved.
+No DDL, seed data, verification, or deployment is authorized by this document.
+The checkout has no tenancy schema, rights tables, product schema, membership
+helpers, Supabase migrations, or RLS harness. The column lists in issue #2 are
+the baseline design, not evidence that tables have been created.
+
+Assumptions for approval: sources are a shared, non-secret catalog; assets
+and their uses belong to one organization; a product has one owning
+organization, a stable identifier and an authoritative published state;
+and designated, individually authenticated staff perform rights reviews.
+The tenancy, product, staff authorization and storage designs must be approved
+and available before implementation. Role names and the concrete product
+table/key must be reconciled with those designs, not guessed in a migration.
+This proposal adds fields and a product-asset relationship beyond the baseline;
+their approval is required. No AI feature is implied by recording a ToS clause.
+
+Proposed schema
+
+Keep all fields from issue #2:
+
+  sources: id, publisher, license_id, license_version, commercial_use,
+    obligations, tos_ai_clause, license_snapshot_path, verified_by.
+  assets: id, source_id, storage_key, asset_type, sha256, attribution_string,
+    alt_text, commercial_use, status.
+  attributions: id, asset_id, product_slug, rendered_text, placement.
+
+Proposed additions and meaning:
+
+  sources: source_url, license_url, edition, snapshot_captured_at and
+    snapshot_sha256 identify the source, its edition, governing license and
+    captured evidence; verified_at records when verified_by reviewed it.
+    Obligations are structured,
+    versioned data with a validated, supported schema, including the
+    attribution inputs (creator, title, source URL, license name/version and
+    URL, and modification notice when applicable). Unknown or incomplete
+    obligations fail closed, not as empty text. Snapshot paths refer to
+    private storage; catalog metadata must not contain tenant-private data.
+  assets: org_id identifies the owner; verified_by and verified_at identify
+    the person and time of the asset review. The stored SHA-256 identifies the
+    reviewed bytes; modification_notice records applicable changes for
+    attribution. An asset's commercial_use cannot override a source that
+    forbids commercial use. attribution_string is a generated, read-only
+    representation of the source obligations and asset-specific modification
+    information, not an author-supplied override.
+  attributions: org_id identifies the owner. product_slug remains a
+    display/compatibility field, not a globally unique product identity;
+    add the approved stable product key as product_id. rendered_text is
+    generated, read-only output, and placement is a validated supported
+    placement for the relevant output.
+  product_assets: a proposed association with org_id, product_id and asset_id,
+    unique per product and asset. It is the authoritative attachment for
+    both drafts and published products. Composite foreign keys must ensure
+    the association's org_id matches both product and asset owners; each
+    attribution must reference that same association (including org_id) and
+    be unique per association and placement. Product and asset ownership keys
+    need appropriate unique constraints. No slug-only join is permitted.
+
+Use explicit types, enums and constraints for supported license, asset status,
+obligations and placement values. The content lane is CC BY 4.0 first edition
+only. Reject v360, v.360 and accessim case-insensitively in relevant source and
+asset identifying metadata and URLs, including normalized variants, and
+require human review of the actual edition and license evidence; marker
+matching alone is not proof of eligibility. Treat missing, ambiguous or
+unsupported license/commercial information as ineligible. Evidence storage
+and any URL retrieval must be private and use a separately reviewed safe
+fetching design; a URL is not permission to fetch arbitrary network addresses.
+
+If any baseline tables have been deployed by implementation time, preserve
+them and use a new additive migration with explicit backfill, validation and
+constraints; do not edit an applied migration or silently assign existing
+records to an organization. Pause for an approved ownership/backfill plan if
+existing rows cannot be assigned safely.
+
+Authorization and verification
+
+Enable and force RLS on every new table in the same migration as explicit,
+deny-by-default policies and grants; revoke all from anon. No anonymous catalog,
+asset, association, attribution or snapshot access is proposed. Authenticated
+users may read the shared catalog; organizations may read only their own
+assets, associations and attributions via is_org_member(org_id). Draft writes
+require an approved organizational editor role checked with has_org_role or
+is_org_owner; no policy may query memberships directly. Owners and editors
+cannot directly mutate generated attribution fields, clearance metadata or
+published-state enforcement fields. Only an explicitly authorized catalog
+curator workflow may create or change global sources. Define exact role
+mapping and grants against the approved tenancy design before implementation.
+Apply equivalent organization checks to private asset storage; a storage key
+alone never grants access. Snapshot evidence stays private to authorized
+reviewers, separately from catalog metadata. Bind clearance to immutable
+stored bytes and their SHA-256: deny overwrite/upsert at a cleared key, and
+require replacement bytes to use a new key and undergo review. The serving
+path must use the reviewed object, not a mutable alias.
+
+assets.status defaults to unverified. Only a designated, individually
+authenticated human verifier may invoke a narrowly granted server-side
+verification operation that checks the caller's identity and verifier
+authorization, records verified_by and verified_at from that identity and
+the server clock, and transitions an eligible asset to cleared. No caller
+supplies those values; ordinary clients, automation and service-role jobs
+cannot set cleared or impersonate a verifier through this operation. Restrict
+direct writes to status and review fields, including inserts, and enforce
+the transition in the database even for paths bypassing RLS. A protected
+verifier allowlist and interactive operational review are prerequisites;
+authentication alone cannot prove a person is human. Highly privileged
+database administrators remain trusted and outside this enforcement boundary.
+Blocking or reverting to unverified must remain possible through a controlled
+workflow. Changes to reviewed bytes, source, license, obligations, commercial
+permission or other material evidence invalidate clearance; they cannot leave
+a published product using a now-ineligible asset. Material source edits also
+invalidate source verification until a designated human re-verifies the
+evidence. No script clears assets.
+
+Publication and attribution contract
+
+The database, not just application UI, must enforce this invariant for every
+attachment to a published product and every transition to published:
+each attached asset is cleared, both asset and source permit commercial use,
+the source is verified and eligible for the CC BY 4.0 first-edition lane,
+and required generated attributions exist for every applicable placement.
+An empty product may publish only if the eventual product rules permit it.
+Drafts may contain ineligible assets, but cannot publish until fixed.
+
+Enforce on association insert/update, product publication, and changes to
+asset/source eligibility or attribution requirements. Reject a change that
+would make an already published product invalid unless the same transaction
+first unpublishes or removes all affected uses. Source edits must handle
+every referencing organization, not merely the caller's visible rows.
+Use narrowly scoped security-definer database functions/triggers with fixed
+search_path = public, explicit grants and no caller-controlled SQL; their
+dedicated, non-login owner must have the minimum privileges needed to see
+all relevant rows despite forced RLS, and must not expose cross-tenant rows to
+callers. Serialize competing publication,
+attachment and eligibility changes with consistent row locking (including
+shared source, asset and product rows) so concurrent transactions cannot
+both pass stale checks. Product and download/lesson rendering paths must use
+this authoritative association and published state; direct storage access
+must not bypass publication checks for product delivery. Authorized tenant
+editors may access their own draft objects under the storage policy. The
+exact product integration and locking order are
+implementation prerequisites, not an existing API.
+
+Generate attribution_string and rendered_text deterministically from the
+validated source obligations plus asset-specific modification information.
+Placement selects the appropriate generated representation; do not accept
+hand-entered rendered text as authoritative. Recompute transactionally when
+inputs change, or reject changes while published until affected products are
+unpublished and regenerated. A missing input, unsupported obligation or
+failed generation blocks publication. Preserve required license, author,
+source and modification notices in each applicable downloadable pack or
+online lesson; publishing must not succeed merely because a ledger row exists.
+Exact rendering/placement rules require approval with the product design.
+
+Rollback and migration sequence
+
+After explicit approval and prerequisite schemas exist, implement in a new
+timestamped additive migration with a rollback note at the top, explicit
+grants, policies and constraints in that migration. Never edit a migration
+that has run. Rollback must first disable publication and attachment paths,
+preserve/export ledger, evidence and attribution data, and deploy a separate
+reviewed forward migration removing dependent policies, triggers, functions,
+constraints and only then new tables/columns in dependency order. Destructive
+rollback requires explicit approval and a recovery plan; do not drop shared
+tenancy or product objects. Reconcile backfill and existing products first.
+
+Focused acceptance tests for the later implementation
+
+Introduce the RLS harness with the first RLS tests. Each test file owns and
+cleans up its own organizations and users; never truncate shared tables.
+Using two organizations, their members/editors, a nonmember, anon and a
+designated human verifier, assert returned row identities, not merely errors:
+
+  1. Both authenticated organizations can read shared catalog metadata;
+     anon cannot. Each organization sees only its own assets, associations
+     and attributions; nonmembers see empty arrays. Include direct ID filters
+     and joins, and verify private asset/snapshot storage isolation.
+  2. Cross-tenant insert, update, delete and reassignment attempts fail; verify
+     original rows are unchanged through an authorized reader. Mismatched
+     organization/product/asset associations and attribution references fail.
+     Verify ordinary members lack editor writes and unauthenticated access.
+  3. Inserts default to unverified. Ordinary editors, anonymous callers and
+     service jobs cannot insert cleared, update to cleared, spoof reviewer or
+     time, mutate generated fields, or overwrite cleared bytes. An authorized
+     human verification of eligible evidence succeeds and records the actual
+     actor and time; replacing bytes requires renewed verification.
+  4. For draft and published products, cover unverified, blocked, noncommercial
+     source, noncommercial asset, missing verification, unsupported obligations,
+     wrong license/edition and each forbidden marker. Both attach-to-published
+     and publish-with-existing-attachment fail for every ineligible case;
+     cleared eligible assets with complete generated attribution succeed.
+  5. Attempts to downgrade an attached published asset/source or remove
+     required attribution fail without changing published rows; the approved
+     unpublish/remove-then-change transaction succeeds. Concurrent publication
+     versus attachment or eligibility change cannot violate the invariant.
+  6. Generated text contains all required source and modification notices in
+     every required placement; it is regenerated or publication is blocked
+     when inputs change. Reject hand-entered text and incomplete obligations.
+
+Once the schema and harness exist, run supabase db reset and npm run test:rls,
+alongside the targeted publication and attribution tests. These are acceptance
+specifications, not a claim that migrations or tests already run.

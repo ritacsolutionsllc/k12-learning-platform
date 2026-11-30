@@ -1,6 +1,11 @@
 # k12-learning-platform
 K-12 Learning Platform
 
+## Rights ledger
+
+The [rights-ledger schema and RLS proposal](docs/rights-ledger-proposal.txt)
+is awaiting approval; it does not authorize or apply a migration.
+
 ## Venice API smoke test
 
 The server-side Node.js client uses `VENICE_API_KEY`; it must never be exposed
